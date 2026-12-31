@@ -27,6 +27,8 @@ pub struct Status {
     pub phase: Phase,
     /// The chosen language, or auto
     pub language: String,
+    /// Your languages: the ones Automatic picks from
+    pub languages: Vec<String>,
     /// The language it's listening in, once that's known
     pub heard: Option<String>,
     /// How loud it is, 0 to 1
@@ -35,7 +37,7 @@ pub struct Status {
     pub partial: String,
     /// Final words, from this time or the last one
     pub text: String,
-    /// You went to another window, so the rest of `text` wasn't typed
+    /// You're in another window, so the rest of `text` isn't typed yet
     pub held: bool,
     /// What's being downloaded, and how much of it is there in percent
     pub download: Option<(String, u64)>,
@@ -47,6 +49,7 @@ impl Status {
         json!({
             "state": match self.phase { Phase::Idle => "idle", Phase::Listening => "listening", Phase::Finishing => "finishing" },
             "language": self.language,
+            "languages": self.languages,
             "heard": self.heard,
             "level": self.level,
             "partial": self.partial,
@@ -63,6 +66,8 @@ type Loaded = Option<(PathBuf, Arc<tinyasr::Models>, Instant)>;
 pub struct App {
     pub settings: Mutex<Settings>,
     pub stop: AtomicBool,
+    /// You want to start again, so it shouldn't wait for anything
+    pub hurry: AtomicBool,
     status: Mutex<Status>,
     followers: Mutex<Vec<UnixStream>>,
     loaded: Mutex<Loaded>,
@@ -106,6 +111,13 @@ impl App {
             desktop.notify(&format!("Downloading {} first.", catalog::name(&language)));
             return self.choose(&language, desktop);
         }
+        self.hurry.store(true, Ordering::Relaxed);
+        for _ in 0..40 {
+            if self.status().phase != Phase::Finishing {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         {
             let mut s = self.status.lock().unwrap();
             if s.phase != Phase::Idle {
@@ -115,6 +127,7 @@ impl App {
             s.phase = Phase::Finishing;
         }
         self.stop.store(false, Ordering::Relaxed);
+        self.hurry.store(false, Ordering::Relaxed);
         self.change(|s| {
             s.phase = Phase::Listening;
             s.heard = None;
@@ -134,7 +147,7 @@ impl App {
             });
             let s = app.status();
             if s.held {
-                desktop.notify("You went to another window, so the rest wasn't typed. To get all of it: hyprsaytype copy");
+                desktop.notify("You were in another window, so the rest wasn't typed. To get all of it: hyprsaytype copy");
             } else if !s.error.is_empty() {
                 desktop.notify(&s.error);
             }
@@ -178,10 +191,21 @@ impl App {
         if code != AUTO && !s.automatic.iter().any(|c| c == code) {
             s.automatic.push(code.into());
         }
-        let _ = s.save();
-        self.change(|s| s.language = code.into());
+        self.keep(&s);
     }
 
+    /// Saves the settings and shows them.
+    fn keep(&self, s: &Settings) {
+        if let Err(e) = s.save() {
+            self.change(|now| now.error = format!("Couldn't save your settings: {e}"));
+        }
+        self.change(|now| {
+            now.language = s.language.clone();
+            now.languages = s.automatic.clone();
+        });
+    }
+
+    /// Takes a language off your list, and its model off the disk if none of the others use it.
     fn remove(&self, code: &str) -> Result<String, String> {
         if !catalog::installed(code) {
             return Err(format!("{} isn't downloaded", catalog::name(code)));
@@ -189,17 +213,23 @@ impl App {
         if self.status().phase != Phase::Idle {
             return Err("Not while dictating".into());
         }
-        let gone = catalog::together(code);
         let mut s = self.settings.lock().unwrap();
-        if gone.contains(&s.language.as_str()) {
-            return Err(format!("You're using {}. Choose another language first", catalog::name(&s.language)));
+        if s.language == code {
+            return Err(format!("You're using {}. Choose another language first", catalog::name(code)));
         }
-        catalog::remove(code).map_err(|e| e.to_string())?;
-        *self.loaded.lock().unwrap() = None;
-        s.automatic.retain(|c| !gone.contains(&c.as_str()));
-        let _ = s.save();
-        let names: Vec<_> = gone.iter().map(|c| catalog::name(c)).collect();
-        Ok(format!("Removed {}", names.join(", ")))
+        let same = catalog::together(code);
+        let needs = |c: &String| c != code && same.contains(&c.as_str());
+        if let Some(other) = s.automatic.iter().chain([&s.language]).find(|c| needs(c)).cloned() {
+            if !s.automatic.iter().any(|c| c == code) {
+                return Err(format!("{} uses the same model", catalog::name(&other)));
+            }
+        } else {
+            catalog::remove(code).map_err(|e| e.to_string())?;
+            *self.loaded.lock().unwrap() = None;
+        }
+        s.automatic.retain(|c| c != code);
+        self.keep(&s);
+        Ok(format!("Removed {}", catalog::name(code)))
     }
 
     fn languages(&self) -> Value {
@@ -223,7 +253,7 @@ impl App {
         };
         let language = |what: &str| if what == AUTO { Ok(AUTO) } else { catalog::find(what).ok_or(format!("No language called {what}. See: hyprsaytype languages")) };
         match (command["do"].as_str().unwrap_or_default(), &argument[..]) {
-            ("toggle", []) if self.status().phase == Phase::Idle => self.start(desktop),
+            ("toggle", []) if self.status().phase != Phase::Listening => self.start(desktop),
             ("start", []) => self.start(desktop),
             ("toggle" | "stop", []) => self.stop(),
             ("copy", []) => desktop.copy(&self.status().text)?,
@@ -237,7 +267,7 @@ impl App {
                 }
                 let mut s = self.settings.lock().unwrap();
                 s.automatic = codes.iter().map(|c| c.to_string()).collect();
-                s.save().map_err(|e| e.to_string())?;
+                self.keep(&s);
             }
             ("languages", []) => return Ok(self.languages()),
             ("status", []) => return Ok(self.status().json()),
@@ -291,9 +321,10 @@ pub fn run() -> Result<(), String> {
     let settings = Settings::load();
     settings::corrections();
     let app = Arc::new(App {
-        status: Mutex::new(Status { language: settings.language.clone(), ..Default::default() }),
+        status: Mutex::new(Status { language: settings.language.clone(), languages: settings.automatic.clone(), ..Default::default() }),
         settings: Mutex::new(settings),
         stop: AtomicBool::new(false),
+        hurry: AtomicBool::new(false),
         followers: Mutex::default(),
         loaded: Mutex::default(),
     });

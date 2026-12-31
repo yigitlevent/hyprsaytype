@@ -15,6 +15,9 @@ const RATE: usize = tinyasr::SAMPLE_RATE as usize;
 const LEAD: usize = RATE / 2;
 /// Stops by itself after this long without a word, so a forgotten microphone doesn't type.
 const FORGOTTEN: Duration = Duration::from_secs(60);
+/// After you've stopped, how long it waits for you to come back to your window. Reaching for a
+/// button on a bar can take you through other windows.
+const AWAY: Duration = Duration::from_secs(10);
 /// Automatic: after a second of speech it says which language if it's sure enough, and
 /// after this many seconds it says it anyway. Earlier guesses are often wrong.
 const ENOUGH: f32 = 4.0;
@@ -71,8 +74,10 @@ impl Microphone {
         }
         match self.sound.recv_timeout(Duration::from_millis(if self.stopping { 500 } else { 100 })) {
             Ok(block) => {
-                let level = block.iter().fold(0.0f32, |a, x| a.max(x.abs()));
-                app.change(|s| s.level = (level * 20.0).round() / 20.0);
+                let loud = (block.iter().map(|x| x * x).sum::<f32>() / block.len().max(1) as f32).sqrt();
+                // From -50 dB to -5 dB, the way it sounds
+                let level = (20.0 * loud.max(1e-5).log10() + 50.0) / 45.0;
+                app.change(|s| s.level = (level.clamp(0.0, 1.0) * 20.0).round() / 20.0);
                 Sound::Block(block)
             }
             Err(RecvTimeoutError::Timeout) if !self.stopping => Sound::Nothing,
@@ -90,7 +95,6 @@ impl Drop for Microphone {
 
 /// Listens until you stop it. What went wrong, if anything, is the error.
 pub fn run(app: &Arc<App>, desktop: &Desktop) -> Result<(), String> {
-    let window = desktop.window();
     let mut microphone = Microphone::open()?;
     let chosen = app.settings.lock().unwrap().clone();
     let ready: Vec<&str> = chosen.automatic.iter().map(String::as_str).filter(|c| catalog::installed(c)).collect();
@@ -105,7 +109,7 @@ pub fn run(app: &Arc<App>, desktop: &Desktop) -> Result<(), String> {
     };
     app.change(|s| s.heard = Some(language.clone()));
     let models = app.models(&language)?;
-    let mut writer = Writer { app, desktop, window, corrections: settings::corrections(), written: false };
+    let mut writer = Writer { app, desktop, window: None, corrections: settings::corrections(), written: false, waiting: String::new() };
     listen(app, &mut microphone, &models, &language, sound, ended, &mut writer)?;
     if app.status().text.is_empty() { Err("Heard nothing".into()) } else { Ok(()) }
 }
@@ -146,12 +150,8 @@ fn which(app: &App, microphone: &mut Microphone, languages: &[&str]) -> Result<F
         if !ended && seconds < 1.0 {
             continue;
         }
-        let Some((code, p)) = lid.detect(&sound, languages) else {
-            if ended {
-                return Ok(None);
-            }
-            continue;
-        };
+        // None: it knows none of them
+        let (code, p) = lid.detect(&sound, languages).unwrap_or((languages[0].into(), 1.0));
         if ended || p >= SURE || seconds >= ENOUGH {
             return Ok(Some((code, sound, ended)));
         }
@@ -168,6 +168,7 @@ fn listen(app: &App, microphone: &mut Microphone, models: &Models, language: &st
             quiet = Instant::now();
             writer.event(e)?;
         }
+        writer.write()?;
         if !more {
             break;
         }
@@ -190,14 +191,20 @@ fn listen(app: &App, microphone: &mut Microphone, models: &Models, language: &st
     for e in session.finish() {
         writer.event(e)?;
     }
+    let stopped = Instant::now();
+    while !writer.write()? && stopped.elapsed() < AWAY && !app.hurry.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     Ok(())
 }
 
 struct Writer<'a> {
     app: &'a App,
     desktop: &'a Desktop,
-    /// Where you were when you started: the only place it types
+    /// Where you were at the first sentence: the only place it types
     window: Option<String>,
+    /// What's left to type, for when you're back there
+    waiting: String,
     corrections: Vec<(String, String)>,
     written: bool,
 }
@@ -217,17 +224,26 @@ impl Writer<'_> {
                     text.insert(0, ' ');
                 }
                 self.written = true;
-                let held = self.app.status().held;
-                let typed = !held && self.desktop.write(&text, &self.window)?;
+                self.waiting.push_str(&text);
                 self.app.change(|s| {
                     s.text.push_str(&text);
                     s.partial.clear();
-                    s.held = !typed;
                 });
+                self.write()?;
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Types what's waiting. False if you're not there.
+    fn write(&mut self) -> Result<bool, String> {
+        let typed = self.waiting.is_empty() || self.desktop.write(&self.waiting, &mut self.window)?;
+        if typed {
+            self.waiting.clear();
+        }
+        self.app.change(|s| s.held = !typed);
+        Ok(typed)
     }
 }
 

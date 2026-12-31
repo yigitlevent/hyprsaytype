@@ -19,10 +19,10 @@ Speak, and it types into the window you're in. Everything stays on your computer
   hyprsaytype start | stop
   hyprsaytype copy                 copy the last text
   hyprsaytype language [name]      show or change the language, downloading it if needed
-  hyprsaytype language auto        find out by itself, among the languages you've used
-  hyprsaytype automatic en tr      choose which ones those are
+  hyprsaytype language auto        find out by itself, among your languages
+  hyprsaytype automatic en tr      choose which ones those are, of the ones you have
   hyprsaytype languages [--json]   all of them, * for the ones you have
-  hyprsaytype remove <name>        delete a language
+  hyprsaytype remove <name>        take a language off your list
   hyprsaytype status [--follow]    what it's doing, as JSON; --follow keeps going
   hyprsaytype quit                 end the background part
 

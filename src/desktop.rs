@@ -59,9 +59,13 @@ impl Desktop {
         true
     }
 
-    /// Types `text` if `window` still has the keyboard. False if it didn't.
-    pub fn write(&self, text: &str, window: &Option<String>) -> Result<bool, String> {
-        let there = || window.as_ref().is_none_or(|w| !w.is_empty() && self.window().as_ref() == Some(w));
+    /// Types `text` if you're in `window`, which is the one you're in now if it isn't set yet.
+    /// False if you're somewhere else.
+    pub fn write(&self, text: &str, window: &mut Option<String>) -> Result<bool, String> {
+        if window.is_none() {
+            *window = self.window().filter(|w| !w.is_empty());
+        }
+        let there = || self.window().is_none_or(|now| Some(&now) == window.as_ref());
         if !there() || !self.hands_off() || !there() {
             return Ok(false);
         }
