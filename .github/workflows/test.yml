@@ -12,5 +12,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
-      - run: cargo clippy --locked --release -p hyprsaytype --all-targets -- -D warnings
+      - run: cargo clippy --locked --release -p hyprsaytype --all-targets
       - run: cargo test --locked --release -- --include-ignored

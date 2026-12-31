@@ -57,7 +57,7 @@ impl Microphone {
                         Ok(k) => n += k,
                     }
                 }
-                let block = bytes[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
+                let block = bytes[..n].as_chunks().0.iter().map(|b| i16::from_le_bytes(*b) as f32 / 32768.0).collect();
                 if n == 0 || send.send(block).is_err() || n < bytes.len() {
                     break;
                 }
