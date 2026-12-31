@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Writes catalog/models.tsv: every tinyasr model that loads with the version in vendor/,
+# with its size, checksum and languages. Downloads them all once (1.2 GB) to a temporary folder.
+#   catalog/update [commit]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+commit=${1:-$(cut -d' ' -f2 vendor/tinyasr/FROM)}
+tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/hyprsaytype.XXXX")
+trap 'rm -rf "$tmp"' EXIT
+base=https://raw.githubusercontent.com/dkaraush/tinyasr/$commit/models
+cargo build -q --release --example langs
+# The first model with a language is the one used for it: en-ru-uk for English, fa for Persian.
+names=$(curl -sf "https://api.github.com/repos/dkaraush/tinyasr/git/trees/$commit?recursive=1" |
+    jq -r '.tree[].path | select(test("^models/.*[.]tzf[.]gz$")) | ltrimstr("models/")' | sort)
+names=$(grep -x en-ru-uk.tzf.gz <<<"$names"; grep -vxE 'en-(ru-uk|fa).tzf.gz' <<<"$names")
+{
+    echo "# tinyasr $commit"
+    for name in silero_vad.onnx.gz tinylid.bin.gz $names; do
+        curl -sfL --retry 3 "$base/$name" -o "$tmp/$name"
+        size=$(stat -c %s "$tmp/$name") sum=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
+        gunzip "$tmp/$name"
+        langs=-
+        [[ $name == *.tzf.gz ]] && langs=$(target/release/examples/langs "$tmp/silero_vad.onnx" "$tmp/${name%.gz}")
+        printf '%s\t%s\t%s\t%s\n' "${name%.gz}" "$size" "$sum" "$langs"
+        [[ $name == *.tzf.gz ]] && rm "$tmp/${name%.gz}"
+    done
+} >"$tmp/models.tsv"
+mv "$tmp/models.tsv" catalog/models.tsv

@@ -8,8 +8,12 @@ description = "Speak, and it types: offline dictation for Hyprland"
 repository = "https://github.com/yigitlevent/hyprsaytype"
 
 [dependencies]
+flate2 = "1"
+serde_json = "1"
+sha2 = "0.10"
 # Its repository holds every model (2 GB), so only the source is here. See vendor/tinyasr/FROM
 tinyasr = { path = "vendor/tinyasr" }
+ureq = "3"
 
 [profile.release]
 lto = "thin"
