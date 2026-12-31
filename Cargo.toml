@@ -1,0 +1,16 @@
+[package]
+name = "hyprsaytype"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-only"
+description = "Speak, and it types: offline dictation for Hyprland"
+repository = "https://github.com/yigitlevent/hyprsaytype"
+
+[dependencies]
+# Its repository holds every model (2 GB), so only the source is here. See vendor/tinyasr/FROM
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

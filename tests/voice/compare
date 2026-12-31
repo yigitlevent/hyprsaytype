@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Compares tinyasr with Whisper Small on the clips from tests/voice/record.
+
+Needs faster-whisper, so run it with a Python that has it:
+    ~/.local/share/dictate/bin/python tests/voice/compare
+"""
+import re, subprocess, sys, time, wave
+from pathlib import Path
+
+import numpy as np
+from faster_whisper import WhisperModel
+
+here = Path(__file__).resolve().parent
+root = here.parent.parent
+MODELS = {"en": "en-ru-uk.tzf", "tr": "tr-az.tzf"}
+EXPECT = "Hyprland,Quickshell,Firefox"
+
+
+def words(text, lang):
+    if lang == "tr":
+        text = text.replace("I", "ı").replace("İ", "i")
+    return re.sub(r"[^\w\s]", "", text.lower().replace("'", "").replace("’", "")).split()
+
+
+def wrong(said, heard):
+    """How many words were changed, added or left out."""
+    row = list(range(len(heard) + 1))
+    for i, a in enumerate(said, 1):
+        last, row[0] = row[0], i
+        for j, b in enumerate(heard, 1):
+            last, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, last + (a != b))
+    return row[-1]
+
+
+def tiny(clip, lang, expect=""):
+    out = subprocess.run([root / "target/release/examples/recognize", root / "models" / MODELS[lang], lang, clip] + ([expect] if expect else []),
+                         capture_output=True, text=True, check=True).stdout
+    return dict(line.split("\t", 1) for line in out.splitlines())
+
+
+whisper = WhisperModel("small", device="cpu", compute_type="int8")
+total = {}
+for line in (here / "sentences.tsv").read_text().splitlines():
+    id, lang, _, text = line.split("\t")
+    clip = here / "clips" / f"{id}.wav"
+    if not clip.exists():
+        continue
+    with wave.open(str(clip)) as w:
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+    start = time.time()
+    segments, info = whisper.transcribe(audio, language=None, vad_filter=True, beam_size=5)
+    heard = " ".join(s.text.strip() for s in segments)
+    took = time.time() - start
+    t = tiny(clip, lang)
+    results = {"live": t["live"], "live, with names": tiny(clip, lang, EXPECT)["live"], "whole": t["whole"], "whisper": heard}
+    print(f"\n== {id}  {len(audio) / 16000:.1f}s  peak {np.abs(audio).max():.2f}\n   {'said':18} {text or '(your own words)'}")
+    for name, got in results.items():
+        note = ""
+        if text:
+            said = words(text, lang)
+            n = wrong(said, words(got, lang))
+            note = f"  [{n} of {len(said)} wrong]"
+            for key in (lang, "all"):
+                a, b = total.get((key, name), (0, 0))
+                total[key, name] = a + n, b + len(said)
+        print(f"   {name:18} {got}{note}")
+    print(f"   {'speed':18} live finish {t['live finish']}, first word {t['live first word shown']}, whisper {took * 1000:.0f} ms")
+    print(f"   {'typed':18} {t['live typed']}")
+    print(f"   {'language':18} " + ", ".join(f"{k.split()[1]}: {t[k].split(' (')[0]}" for k in t if k.startswith("language")) + f", whisper {info.language}")
+print()
+for key in ("en", "tr", "all"):
+    print(key, " | ".join(f"{n}: {100 * a / b:.1f}% wrong" for (k, n), (a, b) in total.items() if k == key))

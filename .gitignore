@@ -1,0 +1,4 @@
+target/
+models/
+tests/voice/clips/
+tests/voice/results*

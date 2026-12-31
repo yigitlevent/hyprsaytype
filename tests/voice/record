@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Records your voice for tests/voice/compare. The clips stay on this computer (git ignores them).
+#   record        the clips you don't have yet
+#   record en3    one of them again
+cd "$(dirname "$0")" || exit 1
+mkdir -p clips
+bold=$'\e[1m' dim=$'\e[2m' off=$'\e[0m'
+pid=
+trap '[[ -n $pid ]] && kill -INT "$pid" 2>/dev/null; echo; exit' INT
+
+while IFS=$'\t' read -r id lang how text <&3; do
+    if [[ -n ${1:-} ]]; then [[ $id == "$1" ]] || continue
+    elif [[ -s clips/$id.wav ]]; then continue; fi
+    while true; do
+        clear
+        [[ $lang == tr ]] && language=Turkish || language=English
+        printf '%s\n\n%s%s%s\n\n' "$dim$id, $language$off" "$how" "" ""
+        [[ -n $text ]] && printf '  %s\n\n' "$bold$text$off"
+        read -rp "Press Enter to start. "
+        pw-record --rate 16000 --channels 1 --format s16 "clips/$id.part.wav" & pid=$!
+        read -rp "Recording. Press Enter when you're done. "
+        kill -INT "$pid"; wait "$pid" 2>/dev/null; pid=
+        read -rp "Press Enter to keep it, or type r to do it again. " again
+        [[ $again == r* ]] || break
+    done
+    mv "clips/$id.part.wav" "clips/$id.wav"
+done 3<sentences.tsv
+rm -f clips/*.part.wav
+clear
+echo "All done, $(ls clips/*.wav 2>/dev/null | wc -l) clips."
