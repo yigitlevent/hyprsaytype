@@ -2,7 +2,7 @@
 //! follows its status what's going on.
 use crate::desktop::Desktop;
 use crate::settings::{self, AUTO, Settings};
-use crate::{catalog, dictation};
+use crate::{catalog, dictation, updates};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -41,6 +41,8 @@ pub struct Status {
     pub held: bool,
     /// What's being downloaded, and how much of it is there in percent
     pub download: Option<(String, u64)>,
+    /// Your languages with a newer model, and how much there is to download in bytes
+    pub update: Option<(Vec<String>, u64)>,
     pub error: String,
 }
 
@@ -56,6 +58,7 @@ impl Status {
             "text": self.text,
             "held": self.held,
             "download": self.download.as_ref().map(|(l, p)| json!({ "language": l, "percent": p })),
+            "update": self.update.as_ref().map(|(l, size)| json!({ "languages": l, "megabytes": size.div_ceil(1_000_000) })),
             "error": self.error,
         })
     }
@@ -177,12 +180,80 @@ impl App {
             if result.is_ok() {
                 app.switch(&code);
             }
+            app.show_updates();
             app.change(|s| {
                 s.download = None;
                 s.error = result.clone().err().unwrap_or_default();
             });
             desktop.notify(&result.map_or_else(|e| e, |()| format!("{} is ready.", catalog::name(&code))));
         });
+    }
+
+    /// Which of a model's languages to show: the ones on your list, or else all of them.
+    fn yours(&self, file: &catalog::File) -> Vec<String> {
+        let s = self.settings.lock().unwrap();
+        let on = |c: &&&str| s.automatic.iter().chain([&s.language]).any(|x| x == **c);
+        let some: Vec<String> = file.languages.iter().filter(on).map(|c| c.to_string()).collect();
+        if some.is_empty() { file.languages.iter().map(|c| c.to_string()).collect() } else { some }
+    }
+
+    fn show_updates(&self) {
+        let waiting = if self.settings.lock().unwrap().updates { updates::waiting() } else { Vec::new() };
+        let size = waiting.iter().map(|(_, size)| size).sum();
+        let languages: Vec<String> = waiting.iter().flat_map(|(f, _)| self.yours(f)).collect();
+        self.change(|s| s.update = (!languages.is_empty()).then_some((languages, size)));
+    }
+
+    /// Gets the newer models.
+    fn update(self: &Arc<App>) -> Result<String, String> {
+        updates::look(true)?;
+        self.show_updates();
+        let waiting = updates::waiting();
+        if waiting.is_empty() {
+            return Ok("You have the newest models".into());
+        }
+        {
+            let mut s = self.status.lock().unwrap();
+            if s.download.is_some() {
+                return Err("Something is already downloading".into());
+            }
+            s.download = Some((String::new(), 0));
+        }
+        let app = self.clone();
+        std::thread::spawn(move || {
+            let mut errors = Vec::new();
+            for (file, size) in waiting {
+                let code = app.yours(&file).remove(0);
+                let mut shown = None;
+                let result = updates::update(&file, |n| {
+                    let percent = n * 100 / size.max(1);
+                    if shown != Some(percent) {
+                        shown = Some(percent);
+                        app.change(|s| s.download = Some((code.clone(), percent)));
+                    }
+                });
+                errors.extend(result.err());
+            }
+            *app.loaded.lock().unwrap() = None;
+            app.show_updates();
+            app.change(|s| {
+                s.download = None;
+                s.error = errors.join(". ");
+            });
+        });
+        Ok("Updating".into())
+    }
+
+    /// Goes back to the model from before the update.
+    fn back(&self, code: &str) -> Result<String, String> {
+        let file = catalog::model(code).ok_or("Choose a language, not auto")?;
+        if self.status().download.is_some() {
+            return Err("Not while something is downloading".into());
+        }
+        updates::back(file.name)?;
+        *self.loaded.lock().unwrap() = None;
+        self.show_updates();
+        Ok(format!("{} is back to the version before", catalog::name(code)))
     }
 
     fn switch(&self, code: &str) {
@@ -229,6 +300,8 @@ impl App {
         }
         s.automatic.retain(|c| c != code);
         self.keep(&s);
+        drop(s);
+        self.show_updates();
         Ok(format!("Removed {}", catalog::name(code)))
     }
 
@@ -239,6 +312,7 @@ impl App {
                 "code": l.code,
                 "name": l.name,
                 "installed": catalog::installed(l.code),
+                "older": catalog::model(l.code).is_some_and(|f| updates::before(f.name)),
                 "automatic": s.automatic.iter().any(|c| c == l.code),
                 "megabytes": catalog::model(l.code).map_or(0, |f| f.size.div_ceil(1_000_000)),
             })
@@ -268,6 +342,15 @@ impl App {
                 let mut s = self.settings.lock().unwrap();
                 s.automatic = codes.iter().map(|c| c.to_string()).collect();
                 self.keep(&s);
+            }
+            ("update", []) => return self.update().map(Value::String),
+            ("back", [what]) => return self.back(language(what)?).map(Value::String),
+            ("updates", [what @ ("on" | "off")]) => {
+                let mut s = self.settings.lock().unwrap();
+                s.updates = *what == "on";
+                self.keep(&s);
+                drop(s);
+                self.show_updates();
             }
             ("languages", []) => return Ok(self.languages()),
             ("status", []) => return Ok(self.status().json()),
@@ -339,6 +422,18 @@ pub fn run() -> Result<(), String> {
             if tidy.status().phase == Phase::Idle {
                 tidy.loaded.lock().unwrap().take_if(|(_, _, used)| used.elapsed() > UNLOAD);
             }
+        }
+    });
+    let looking = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            looking.show_updates();
+            // Asks at most once a day. Without internet it tries again in an hour
+            let wanted = looking.settings.lock().unwrap().updates;
+            if wanted && updates::look(false).is_ok() {
+                looking.show_updates();
+            }
+            std::thread::sleep(Duration::from_secs(3600));
         }
     });
     for stream in listener.incoming().flatten() {

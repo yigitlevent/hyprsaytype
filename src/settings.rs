@@ -11,6 +11,8 @@ pub struct Settings {
     pub language: String,
     /// The languages Automatic picks from: the ones you chose before.
     pub automatic: Vec<String>,
+    /// Whether to look for newer models once a day.
+    pub updates: bool,
 }
 
 fn folder(variable: &str, otherwise: &str) -> PathBuf {
@@ -35,11 +37,12 @@ impl Settings {
         Settings {
             language: v["language"].as_str().unwrap_or("en").to_string(),
             automatic: v["automatic"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            updates: v["updates"].as_bool().unwrap_or(true),
         }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let v = json!({ "language": self.language, "automatic": self.automatic });
+        let v = json!({ "language": self.language, "automatic": self.automatic, "updates": self.updates });
         std::fs::create_dir_all(config())?;
         let new = config().join("settings.json.new");
         std::fs::write(&new, format!("{v:#}\n"))?;

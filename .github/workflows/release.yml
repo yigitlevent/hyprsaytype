@@ -1,0 +1,20 @@
+# A tag like v0.1.0 makes a release with the finished program.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked --release -- --include-ignored
+      - run: test "$(target/release/hyprsaytype --version)" = "hyprsaytype ${GITHUB_REF_NAME#v}"
+      - run: strip target/release/hyprsaytype && cp target/release/hyprsaytype hyprsaytype-x86_64
+      - run: gh release create "$GITHUB_REF_NAME" hyprsaytype-x86_64 --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compares tinyasr with Whisper Small on the clips from tests/voice/record.
 
-Needs faster-whisper, so run it with a Python that has it:
-    ~/.local/share/dictate/bin/python tests/voice/compare
+Needs Python with faster-whisper, both models from tinyasr in models/, and:
+    cargo build --release --example recognize
 """
 import re, subprocess, sys, time, wave
 from pathlib import Path

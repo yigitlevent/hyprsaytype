@@ -4,6 +4,7 @@ mod daemon;
 mod desktop;
 mod dictation;
 mod settings;
+mod updates;
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -23,6 +24,9 @@ Speak, and it types into the window you're in. Everything stays on your computer
   hyprsaytype automatic en tr      choose which ones those are, of the ones you have
   hyprsaytype languages [--json]   all of them, * for the ones you have
   hyprsaytype remove <name>        take a language off your list
+  hyprsaytype update               get newer versions of your languages, if there are any
+  hyprsaytype back <name>          return to the version before the update
+  hyprsaytype updates on|off       whether it looks for them, once a day
   hyprsaytype status [--follow]    what it's doing, as JSON; --follow keeps going
   hyprsaytype quit                 end the background part
 
