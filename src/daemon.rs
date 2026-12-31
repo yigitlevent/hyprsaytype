@@ -307,7 +307,11 @@ impl App {
     }
 }
 
+/// HYPRSAYTYPE_SOCKET is for tests, which shouldn't reach the one you're using.
 pub fn socket() -> PathBuf {
+    if let Some(path) = std::env::var_os("HYPRSAYTYPE_SOCKET") {
+        return path.into();
+    }
     PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into())).join("hyprsaytype.sock")
 }
 
